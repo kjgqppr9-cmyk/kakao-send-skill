@@ -283,8 +283,8 @@ def _check_room(title):
 
 IMG_EXT = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic"}
 
-# 보내는 모든 메시지 끝에 붙는 안내 문구. 파일만 보낼 때는 이 문구를 글로 뒤따라 보낸다.
-# AI 가 대신 보냈다는 것을 받는 사람이 알 수 있게 붙여 두기를 권한다. 원하는 말로 바꿔도 된다.
+# AI 비서 안내 문구 — 켜면 보내는 글 끝에 붙는다. 파일만 보낼 때는 이 문구를 글로 뒤따라 보낸다.
+# 원하는 말로 바꿔도 된다(예: "-홍길동의 AI 비서가 대신 보낸 메시지입니다.").
 SIGN = "-AI 비서가 대신 보낸 메시지입니다. 실수가 있을 수 있으니 양해 부탁드립니다."
 
 
@@ -293,12 +293,19 @@ SIGN_SHORT = "-AI 비서가 대신 올렸습니다"
 SHORT_SIGN_ROOMS = set()
 
 
-def sign_for(room=None):
+# 기본은 안내 문구를 붙이지 않는다. 붙이고 싶을 때만 kakao_bg.py send ... --sign
+# (늘 붙이고 싶으면 True 로 바꾼다)
+SIGN_DEFAULT = False
+
+
+def sign_for(room=None, force=False):
+    if not (SIGN_DEFAULT or force): return ""
     return SIGN_SHORT if room in SHORT_SIGN_ROOMS else SIGN
 
 
-def with_sign(text, room=None):
-    sign = sign_for(room)
+def with_sign(text, room=None, force=False):
+    sign = sign_for(room, force)
+    if not sign: return text
     return text if sign in text else text.rstrip() + "\n\n" + sign
 
 
@@ -309,7 +316,7 @@ def log_lines(h):
 
 
 def cmd_send_text(a):
-    text = io.open(a.text_file, encoding="utf-8").read().rstrip("\n") if a.text_file else a.text
+    text = io.open(a.text_file, encoding="utf-8-sig").read().rstrip("\n") if a.text_file else a.text
     if not text: out(ok=False, error="보낼 글이 비었습니다")
     text = with_sign(text, a.title)
     h = _check_room(a.title)
@@ -400,7 +407,7 @@ def cmd_send(a):
     miss = [p for p in paths if not os.path.isfile(p)]
     if miss: out(ok=False, error="파일이 없습니다", missing=miss)
     body = ""
-    if getattr(a, "text_file", None): body = io.open(a.text_file, encoding="utf-8").read().rstrip("\n")
+    if getattr(a, "text_file", None): body = io.open(a.text_file, encoding="utf-8-sig").read().rstrip("\n")
     elif getattr(a, "text", None): body = a.text
     text = with_sign(body, a.title) if body.strip() else sign_for(a.title)
     if not paths and not body.strip(): out(ok=False, error="보낼 글도 파일도 없습니다")
