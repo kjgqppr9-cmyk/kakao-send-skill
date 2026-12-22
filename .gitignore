@@ -1,2 +1,14 @@
 __pycache__/
 *.pyc
+
+# 내 기억 목록(실제 이름·방 제목·서류 위치) — 절대 올리지 않는다. 예시 파일(*.예시.json)만 올린다
+연락처.json*
+서류.json*
+kakao-data/
+
+# 대화가 찍힌 캡처·작업 상태
+kakao_send/
+*.png
+*.jpg
+*.jpeg
+offscreen_state.json

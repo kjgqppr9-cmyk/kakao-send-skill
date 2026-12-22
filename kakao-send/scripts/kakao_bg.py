@@ -75,10 +75,19 @@ def search(S, query, tab=None):
     for ch in query:
         win32api.SendMessage(edit, win32con.WM_CHAR, ord(ch), 0); time.sleep(0.02)
     if K.edit_text(edit) != query: return None, "검색어가 그대로 들어가지 않았습니다"
-    time.sleep(1.0)
-    lst = K.child(view, "EVA_VH_ListControl_Dblclk", "SearchListCtrl")
-    if not lst or not win32gui.IsWindowVisible(lst): return None, "검색 결과 목록이 보이지 않습니다"
+    getl = lambda: K.child(view, "EVA_VH_ListControl_Dblclk", "SearchListCtrl")
+    lst = K.wait_for(lambda: (lambda x: x if x and win32gui.IsWindowVisible(x) else None)(getl()), 1.0, 0.05)
+    if not lst: return None, "검색 결과 목록이 보이지 않습니다"
+    if win32gui.IsIconic(m): time.sleep(1.0)                    # 최소화된 본창은 화면을 읽을 수 없어 예전처럼 1초
+    else: settle(lst, 0.3, 1.0)                                 # 12/22 실측: 0.1초 안에 다 그려지고 그 뒤로 안 바뀜
     return lst, None
+
+
+def back_to_chat_tab(S):
+    """오픈채팅 탭으로 바꿨으면 채팅 탭으로 되돌린다(평소 화면). 켜진 탭을 또 눌러도 아무 일 없음"""
+    if S.report.get("tab_used") != "open": return
+    v = K.child(S.main, "EVA_Window", "ChatRoomListView")
+    if v: hover_click(v, *TAB_C["chat"]); time.sleep(0.3); S.report["tab_restored"] = "chat"
 
 
 def dblclick_row(lst, i):
@@ -145,24 +154,32 @@ def bg_text(h, text):
     if draft not in EMPTY:
         return {"ok": False, "error": "입력창에 쓰던 글(초안)이 있어 지우지 않고 멈췄습니다", "draft": draft[:40]}
     win32api.SendMessage(e, win32con.EM_SETSEL, 0, -1)
-    win32api.SendMessage(e, win32con.EM_REPLACESEL, 1, text); time.sleep(0.4)
+    win32api.SendMessage(e, win32con.EM_REPLACESEL, 1, text)
+    K.wait_for(lambda: send_button_at(h), 0.8, 0.05)            # 단추가 노래지면(켜지면) 바로 다음으로
     norm = lambda x: x.replace("\r\n", "\n").replace("\r", "\n").strip()
     if norm(K.edit_text(e)) != norm(text):
         win32api.SendMessage(e, win32con.WM_SETTEXT, 0, "")
         return {"ok": False, "error": "입력창에 글이 그대로 들어가지 않아 지우고 멈췄습니다"}
     _, _, cw, ch = win32gui.GetClientRect(h)
-    # '전송' 버튼 (클라이언트 기준 아래 23) — 11/5 카톡 업데이트로 버튼 오른쪽에 ∨ 칸이 붙어 오른쪽 37 은 빗나감 → 60 먼저, 안 되면 37
-    ok = False
-    for dx in (60, 37):
-        post_click(h, cw - dx, ch - 23)
-        ok = K.wait_for(lambda: K.edit_text(e) in EMPTY, 3)
-        if ok:
-            break
-    return {"ok": bool(ok), "error": None if ok else "전송 버튼을 눌렀지만 입력창이 비지 않았습니다"}
+    # 화면에서 찾은 자리 먼저, 그다음 실측 좌표(오른쪽·아래): 36·23(12/22) · 60·23(∨ 붙은 판 11/5) · 41·26(링크 카드 12/3)
+    err = "전송 버튼을 눌렀지만 입력창이 비지 않았습니다"; used = []
+    for spot in (None, None, (36, 23), (60, 23), (41, 26)):
+        # 매번 누르기 전에: 방이 켜져 있고 입력창 글이 보낼 글 그대로일 때만(두 번 나가지 않게)
+        if not modal_free(h): err = "전송 버튼을 누르는 중 방 위에 다른 창이 떠서 멈췄습니다"; break
+        now = K.edit_text(e)
+        if now in EMPTY: return {"ok": True, "clicks": used}
+        if norm(now) != norm(text): err = "입력창 글이 보낼 글과 달라져 더 누르지 않고 멈췄습니다"; break
+        at = send_button_at(h) if spot is None else (cw - spot[0], ch - spot[1])
+        if not at or at in used: continue
+        used.append(at)
+        delivered = send_click(h, *at)
+        if K.wait_for(lambda: K.edit_text(e) in EMPTY, 1.5 if delivered else 8, 0.03): return {"ok": True, "clicks": used}
+        if not delivered: err = "카톡이 응답하지 않아 더 누르지 않고 멈췄습니다"; break
+    return {"ok": False, "error": err, "clicks": used}
 
 
-def bg_shot(h, name):
-    """창을 앞으로 띄우지 않고 캡처(PrintWindow, PW_RENDERFULLCONTENT) — 화면 밖에 있어도 찍힌다(11/19 실측)"""
+def grab(h):
+    """창을 앞으로 띄우지 않고 캡처(PrintWindow, PW_RENDERFULLCONTENT) → PIL 그림. 화면 밖에 있어도 찍힌다(11/19 실측)"""
     import ctypes, win32ui
     from PIL import Image
     l, t, r, b = win32gui.GetWindowRect(h); w, hh = r - l, b - t
@@ -180,6 +197,11 @@ def bg_shot(h, name):
         if mem is not None: mem.DeleteDC()
         if src is not None: src.DeleteDC()
         win32gui.ReleaseDC(h, hdc)
+    return im
+
+
+def bg_shot(h, name):
+    im = grab(h)
     p = os.path.join(K.SHOT_DIR, f"{name}_{time.strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}.png")
     im.save(p)
     return p
@@ -190,17 +212,74 @@ def safe_shot(h, name):
     except Exception as e: return "캡처 실패: %s" % e
 
 
-def list_sig(h):
+def sig_of(im):
     """대화 목록 부분(입력창 위)의 모양 지문 — 새 말풍선·업로드 진행이 끝났는지 보려고"""
     import hashlib
-    from PIL import Image
-    p = bg_shot(h, "_sig")
-    try:
-        im = Image.open(p); w, hh = im.size
-        return hashlib.md5(im.crop((0, 120, w, hh - 140)).resize((95, 216)).tobytes()).hexdigest()
-    finally:
-        try: os.remove(p)
-        except Exception: pass
+    w, hh = im.size
+    return hashlib.md5(im.crop((0, 120, w, hh - 140)).tobytes()).hexdigest()
+
+
+def list_sig(h):
+    return sig_of(grab(h))
+
+
+def settle(h, quiet, max_wait):
+    """화면이 quiet 초 동안 그대로면 즉시, 아니면 max_wait 까지 기다린다(고정 대기 대신)"""
+    t0 = time.time(); last = None; since = t0
+    while time.time() - t0 < max_wait:
+        try: cur = grab(h).tobytes()
+        except Exception: cur = None
+        if cur is None or cur != last: last = cur; since = time.time()
+        elif time.time() - since >= quiet: return True
+        time.sleep(0.05)
+    return False
+
+
+def is_yellow(p):
+    return p[0] > 235 and p[1] > 205 and p[2] < 90
+
+
+def yellow_box(im, box):
+    """box 안의 카톡 노란색 단추 사각형(왼, 위, 오른, 아래). 단추로 볼 만한 크기가 아니면 None"""
+    x0, y0, x1, y1 = [max(0, v) for v in box]; px = im.load(); xs = []; ys = []
+    for y in range(y0, min(y1, im.size[1])):
+        for x in range(x0, min(x1, im.size[0])):
+            if is_yellow(px[x, y]): xs.append(x); ys.append(y)
+    if len(xs) < 300: return None
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def send_button_at(h):
+    """'전송' 단추를 캡처에서 찾아 누를 자리(클라이언트 좌표)를 준다. 못 찾으면 None.
+    글이 있으면 단추가 노랗다. 오른쪽에 ∨ 칸이 붙은 판도 있어(11/5) '전송' 글자 쪽(왼쪽에서 24)을 누른다."""
+    try: im = grab(h)
+    except Exception: return None
+    w, hh = im.size
+    b = yellow_box(im, (w // 2, hh - 50, w, hh))
+    if not b or not (36 <= b[2] - b[0] <= 140 and 18 <= b[3] - b[1] <= 45): return None
+    l, t, _, _ = win32gui.GetWindowRect(h); cx, cy = win32gui.ClientToScreen(h, (0, 0))
+    return b[0] + 24 - (cx - l), (b[1] + b[3]) // 2 - (cy - t)
+
+
+def my_last_done(h, im):
+    """맨 아래 말풍선이 '내 것'이고 그 왼쪽에 시각(오후 7:26)이 찍혔으면 True — 서버까지 간 표시(12/22 실측: 업로드 중엔 시각이 없음).
+    배경이 그림이거나 말풍선이 바닥에 없는 등 알아볼 수 없으면 False(부르는 쪽은 예전 방식으로 기다린다)."""
+    lst = K.child(h, K.LIST_CLASS)
+    if not lst: return False
+    wl, wt, _, _ = win32gui.GetWindowRect(h); l, t, r, b = win32gui.GetWindowRect(lst)
+    l -= wl; r -= wl; t -= wt; b = min(b - wt, im.size[1]); px = im.load()
+    bg = px[l + 6, b - 4]
+    diff = lambda p: max(abs(p[i] - bg[i]) for i in range(3)) > 24
+    xr = r - 40                                                  # 내 말풍선은 오른쪽에 붙는다(스크롤 막대 왼쪽)
+    yb = next((y for y in range(b - 2, max(t, b - 60), -1) if diff(px[xr, y])), None)
+    if yb is None: return False
+    y = yb - 6; xl = xr                                          # 말풍선 왼쪽 끝: 배경색이 3점 이어지는 곳(시각과의 틈이 5점쯤)
+    while xl > l + 60 and any(diff(px[xl - k, y]) for k in range(1, 4)): xl -= 1
+    if xl <= l + 60: return False
+    band = [(x, yy) for yy in range(yb - 18, yb + 1) for x in range(max(l, xl - 75), xl - 2)]
+    if sum(not diff(px[p]) for p in band) < len(band) * 0.6: return False    # 배경이 한 색이 아니면 판단하지 않음
+    dark = [p[0] for p in band if max(px[p]) < 130 and max(px[p]) - min(px[p]) < 50]
+    return len(dark) >= 25 and max(dark) - min(dark) >= 30
 
 
 def owned_dialogs(h, visible_only=True):
@@ -220,23 +299,35 @@ def modal_free(h):
     return bool(win32gui.IsWindowEnabled(h)) and not owned_dialogs(h)
 
 
-def wait_landed(h, sig0, max_wait=90):
-    """확인 창이 사라진 상태에서 목록이 sig0(보내기 전)과 달라지고(새 말풍선), 2초 동안 더 안 바뀌면(업로드 끝) True.
+def wait_landed(h, sig0, max_wait=90, one_bubble=False):
+    """확인 창이 사라진 상태에서 목록이 sig0(보내기 전)과 달라지고(새 말풍선), 업로드가 끝났으면 True.
+    끝 = 2초 동안 더 안 바뀜. 말풍선이 하나뿐이면(one_bubble) 그 말풍선에 시각이 찍히고 0.4초 그대로여도 끝으로 본다.
     확인 창(모달)이 떠 있는 동안 찍힌 화면은 절대 세지 않는다. 시간 안에 못 보면 False.
     한계: 화면 지문이라 그 사이 상대 답장·스크롤이 끼면 늦어지거나 틀릴 수 있다 → 마지막 캡처를 눈으로 확인한다."""
     t0 = time.time(); last = None; stable_since = None
     while time.time() - t0 < max_wait:
-        time.sleep(0.5)
+        time.sleep(0.1)
         if not modal_free(h):
             last = None; stable_since = None; continue
-        s = list_sig(h)
+        im = grab(h); s = sig_of(im)
         if not modal_free(h):                                # 찍는 사이 모달이 떴으면 버림
             last = None; stable_since = None; continue
         if s == sig0:
             last = None; stable_since = None; continue      # 보내기 전 화면 그대로 = 아직 새 말풍선 없음
         if s != last: last = s; stable_since = time.time(); continue
-        if time.time() - stable_since >= 2.0: return True
+        quiet = time.time() - stable_since
+        if quiet >= 2.0 or (one_bubble and quiet >= 0.4 and my_last_done(h, im)): return True
     return False
+
+
+def wait_text_done(h, sig0, max_wait=4):
+    """글 말풍선이 새로 생기고 시각까지 찍혔으면 True(발송 확인). 못 알아보면 None(캡처로 확인)."""
+    t0 = time.time()
+    while time.time() - t0 < max_wait:
+        im = grab(h)
+        if sig_of(im) != sig0 and my_last_done(h, im): return True
+        time.sleep(0.08)
+    return None
 
 
 # ── 파일: 끌어다 놓기 신호 ────────────────────────────
@@ -279,9 +370,15 @@ def bg_drop(S, h, paths):
             return {"ok": False, "error": "확인 창 후보는 떴는데 방이 모달 상태(꺼짐)가 아니라 진짜 확인 창인지 몰라 누르지 않았습니다(보내지 않음)",
                     "confirm_shot": safe_shot(c, "bg_confirm_odd")}
         info = next((x for x in g.confirms if x["hwnd"] == c), {})
-        time.sleep(0.4)                                      # 버튼이 그려질 시간
+        def drawn():                                         # 버튼이 그려졌나(못 알아보면 예전처럼 0.4초를 채운다)
+            try: im = grab(c)
+            except Exception: return False
+            return yellow_box(im, (0, im.size[1] - 70, im.size[0], im.size[1]))
+        if K.wait_for(drawn, 0.4, 0.03): time.sleep(0.05)
         _, _, cw, ch = win32gui.GetClientRect(c)
-        sent_ok = send_click(c, cw // 2, ch - 42)            # 'N개 전송' 버튼 — 한 번만 누른다
+        g.hold = True
+        try: sent_ok = send_click(c, cw // 2, ch - 42)       # 'N개 전송' 버튼 — 한 번만 누른다
+        finally: g.hold = False
         gone = lambda: not win32gui.IsWindow(c) or not win32gui.IsWindowVisible(c)
         closed = K.wait_for(lambda: gone() and win32gui.IsWindowEnabled(h) and not visible_candidates(), 6)
         if not closed:
@@ -322,10 +419,12 @@ def send_core(S, h, title, paths, text):
         return fail(error="방 위에 이미 다른 창(확인 창 등)이 떠 있어 아무것도 보내지 않았습니다", owned_visible=len(owned_dialogs(h)))
     if paths:
         if not still_room(): return fail(error="받는 방 창이 바뀌어 아무것도 보내지 않았습니다")
+        if h in S.new: settle(h, 0.3, 2.0)                    # 막 연 방은 대화가 다 그려진 뒤의 모양을 기준으로
         sig0 = list_sig(h)
         res = bg_drop(S, h, paths); tm["파일"] = round(time.time() - t0, 1)
         if not res.get("ok"): return fail(step="파일", **{k: v for k, v in res.items() if k != "ok"})
-        landed = wait_landed(h, sig0); tm["업로드"] = round(time.time() - t0, 1)
+        img = [os.path.splitext(p)[1].lower() in (".jpg", ".jpeg", ".png") for p in paths]    # 사진 묶음은 말풍선 하나(12/22 실측)
+        landed = wait_landed(h, sig0, one_bubble=len(paths) == 1 or (len(paths) <= 10 and all(img))); tm["업로드"] = round(time.time() - t0, 1)
         res["landed"] = landed
         if not landed:
             return fail(step="업로드", error="파일 업로드가 끝난 것을 확인하지 못해 글은 보내지 않았습니다", files=res.get("files"),
@@ -335,15 +434,18 @@ def send_core(S, h, title, paths, text):
         if not modal_free(h):                                # 확인 창 등 모달이 남아 있으면 글을 보내지 않는다
             return fail(step="글", error="방 위에 확인 창(모달)이 남아 있어 글은 보내지 않았습니다", files=res.get("files"),
                         owned_visible=len(owned_dialogs(h)))
+        if h in S.new and not paths: settle(h, 0.3, 2.0)
+        sig1 = list_sig(h)
         tr = bg_text(h, text)
+        if tr.get("ok"): tr["confirmed"] = wait_text_done(h, sig1)
     else:
         tr = {"ok": True, "skipped": "보낼 글 없음(파일만)"}
     tm["글"] = round(time.time() - t0, 1)
-    time.sleep(1.0)
     return {"ok": bool(tr.get("ok")) and res.get("ok", True), "room": title, "files": res.get("files", []),
             "upload_landed": res.get("landed"), "confirm_caught_ms": res.get("confirm_caught_ms"),
             "hidden_owned_windows": res.get("hidden_owned_windows"),
-            "text_sent": tr.get("ok"), "text_error": tr.get("error"), "seconds": tm,
+            "text_sent": tr.get("ok"), "text_error": tr.get("error"),
+            "text_confirmed": tr.get("confirmed"), "clicks": tr.get("clicks"), "seconds": tm,
             "screenshot": safe_shot(h, "bg_sent"),
             "note": "ok 는 '조작이 끝났다'는 뜻 — 파일 개수·순서는 screenshot 을 Read 로 열어 눈으로 확인해야 확정"}
 
@@ -367,7 +469,7 @@ def run_send(title, paths=(), text="", offscreen=True, open_query=None, tab=None
                     if o.get("tried"): r["tried"] = o["tried"]
                     if dry:
                         S.park(h)
-                        if o["newly_opened"]: time.sleep(1.0)            # 막 연 방은 대화가 그려질 때까지(캡처가 비지 않게)
+                        if o["newly_opened"]: settle(h, 0.3, 2.0)        # 막 연 방은 대화가 그려질 때까지(캡처가 비지 않게)
                         e = K.child(h, K.EDIT_CLASS)
                         r.update(ok=True, dry_run=True, room=title, files=list(paths), text=text,
                                  draft_empty=bool(e) and K.edit_text(e) in EMPTY, screenshot=safe_shot(h, "bg_dry"))
@@ -377,9 +479,7 @@ def run_send(title, paths=(), text="", offscreen=True, open_query=None, tab=None
                             e = K.child(h, K.EDIT_CLASS)
                             if r.get("step") == "업로드" or (e and K.edit_text(e) not in EMPTY):
                                 S.keep_new.add(h)    # 업로드가 끝났는지 모르거나 입력창에 글이 남았으면 연 방을 닫지 않는다(업로드 취소·글 잃음 방지)
-            if S.report.get("tab_used") == "open":           # 오픈채팅 탭으로 바꿨으면 채팅 탭으로 되돌린다(평소 화면). 켜진 탭을 또 눌러도 아무 일 없음
-                v = K.child(S.main, "EVA_Window", "ChatRoomListView")
-                if v: hover_click(v, *TAB_C["chat"]); time.sleep(0.3); S.report["tab_restored"] = "chat"
+            back_to_chat_tab(S)
     except RuntimeError as e:
         r = {"ok": False, "error": str(e)}
     if S: r.update(S.report)
@@ -423,6 +523,9 @@ def cmd_bgsend(argv):
                   note="--yes 를 붙여야 보냅니다(파일 끌어다 놓기 → 업로드 끝 확인 → 글)" + ("" if same or a.open is not None else " · 방이 안 열려 있음 — --open 을 주면 찾아 엽니다"))
         r = run_send(a.title, paths, text, offscreen=not a.onscreen, open_query=(a.open or None), tab=a.tab,
                      keep=a.keep, must_be_open=(a.open is None))
+        if r.get("ok"):
+            import kakao_book
+            kakao_book.record(a.title, tab=a.tab if a.open is not None else None, query=(a.open or None))
         K.out(**r)
     finally:
         O.unlock(lk)

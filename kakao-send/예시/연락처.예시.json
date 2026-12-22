@@ -1,0 +1,7 @@
+{
+ "contacts": [
+  {"title": "홍길동 (동아리)", "aliases": ["길동", "홍길동"], "tab": "chat", "query": "홍길동", "pin": true, "count": 0, "last": null, "docs": {}},
+  {"title": "김예시 과장님", "aliases": ["김예시"], "tab": "chat", "query": null, "count": 0, "last": null, "docs": {}},
+  {"title": "우리 동아리 공지방", "aliases": ["동아리방"], "tab": "open", "query": "동아리 공지", "group": true, "count": 0, "last": null, "docs": {}}
+ ]
+}

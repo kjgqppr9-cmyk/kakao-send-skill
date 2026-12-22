@@ -1,0 +1,7 @@
+{
+ "docs": {
+  "자기소개서": {"folder": "%USERPROFILE%\\Documents\\서류", "patterns": ["*자기소개서*.pdf"], "aliases": ["자소서"]},
+  "명함": {"folder": "%USERPROFILE%\\Documents\\서류\\명함", "patterns": ["명함 앞면*.png", "명함 뒷면*.png"], "aliases": []},
+  "견적서": {"folder": "%USERPROFILE%\\Documents\\견적서", "pattern": "*.pdf", "by_client": true, "aliases": []}
+ }
+}

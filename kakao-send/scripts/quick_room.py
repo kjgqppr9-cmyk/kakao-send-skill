@@ -3,10 +3,10 @@
 「화면 밖 방식」: 탭·말풍선 아이콘도 신호 클릭(실제 커서 안 씀), 방은 화면 밖에서 열고 보내고, 끝나면 원위치 후 닫는다.
 
   python quick_room.py "방 제목" --text-file 글.txt [--files a.jpg b.jpg] [--dry] [--keep] [--onscreen]
-  (아래 ROOMS 에 방을 먼저 등록해야 한다. 그냥 "단톡방"은 거절 — 어느 방인지 모르므로)
+  (talk.py add 로 방을 먼저 등록해야 한다. 그냥 "단톡방"은 거절 — 어느 방인지 모르므로)
 
 순서: 같은 제목 방 창이 이미 하나 열려 있으면 그대로
-      → 아니면 본창 '채팅' 목록 → ROOMS 의 탭(채팅/오픈채팅, 신호 클릭) → 검색 → 후보를 위에서부터 열어
+      → 아니면 본창 '채팅' 목록 → 등록된 탭(채팅/오픈채팅, 신호 클릭) → 검색 → 후보를 위에서부터 열어
         제목이 '띄어쓰기까지 정확히' 같은 방만 채택(틀린 방은 이번에 새로 연 것만 원위치 후 닫음)
       → --dry 면 캡처만(보내지 않음) / 아니면 kakao_bg.send_core 로 보냄
       → 이번에 연 방은 원래 자리로 되돌린 뒤 닫는다(--keep 이면 원래 자리에 남김). 오픈채팅 탭으로 바꿨으면 채팅 탭으로 되돌린다.
@@ -18,30 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import kakao as K
 import kakao_bg as B
 import offscreen as O
-
-# 방 제목(띄어쓰기 그대로) → 어느 탭에서(chat=채팅 / open=오픈채팅), 무슨 말로 찾나
-# 처음에는 비어 있다. 자주 올리는 단톡방을 직접 등록한다. 예:
-# ROOMS = {
-#     "우리 동아리 공지방": {"tab": "open", "query": "동아리 공지"},
-#     "가족 단톡방": {"tab": "chat", "query": "가족"},
-# }
-ROOMS = {}
-# (선택) 내가 부르는 이름(띄어쓰기 없이) → 방 제목.  예: ALIASES = {"동아리방": "우리 동아리 공지방"}
-# 그냥 "단톡방" · "오픈채팅방" 은 넣지 않는다 — 어느 방인지 모르므로 되묻게 한다.
-ALIASES = {}
-VAGUE = {"단톡방", "단톡", "오픈채팅", "오픈채팅방", "단체방", "톡방"}
-
-
-def norm(name):
-    return name.replace(" ", "")
-
-
-def resolve(name):
-    """부르는 이름 → 정확한 방 제목. 모르면 None, 애매하면 'VAGUE'."""
-    if name in ROOMS: return name
-    n = norm(name)
-    if n in VAGUE: return "VAGUE"
-    return ALIASES.get(n)
+import kakao_book as BOOK      # 방 목록은 스킬 폴더 밖 kakao-data\연락처.json 에
 
 
 def done(**kw):
@@ -51,11 +28,14 @@ def done(**kw):
 def main():
     args = [a for a in sys.argv[1:]]
     if not args: done(ok=False, error="방 제목이 필요합니다")
-    title = resolve(args[0])
-    if title == "VAGUE":
-        done(ok=False, error="'단톡방'만으로는 어느 방인지 모릅니다 — 방 이름을 다시 물어봅니다(보내지 않음)", 등록된_방=list(ROOMS))
-    if not title:
-        done(ok=False, error=f"등록 안 된 방: {args[0]} — ROOMS 에 탭·검색어를 먼저 등록(또는 kakao.py search 로 확인)", 등록된_방=list(ROOMS))
+    w = BOOK.resolve(args[0]); rooms = [c["title"] for c in BOOK.people()[0] if c.get("group")]
+    if w["status"] == "vague":
+        done(ok=False, error="'단톡방'만으로는 어느 방인지 모릅니다 — 방 이름을 다시 물어봅니다(보내지 않음)", 등록된_방=rooms)
+    if w["status"] == "ambiguous":
+        done(ok=False, error="후보가 여럿이라 보내지 않았습니다", candidates=w["candidates"])
+    if w["status"] != "found":
+        done(ok=False, error=f"등록 안 된 방: {args[0]} — talk.py add 로 먼저 등록", 등록된_방=rooms)
+    r = w["contact"]; title = r["title"]
     def opt(name):
         return args[args.index(name) + 1] if name in args else None
     text_file = opt("--text-file")
@@ -71,8 +51,8 @@ def main():
     if lk is None: done(ok=False, error="다른 카톡 전송이 실행 중입니다")
     try:
         K.stop_if_popups("단톡방 열기")
-        r = ROOMS[title]
-        res = B.run_send(title, files, text, offscreen=not onscreen, open_query=r["query"], tab=r["tab"], keep=keep, dry=dry)
+        res = B.run_send(title, files, text, offscreen=not onscreen, open_query=r.get("query") or title, tab=r.get("tab") or "chat", keep=keep, dry=dry)
+        if res.get("ok") and not dry: BOOK.record(title)
         res["room"] = title
         res["note"] = "실패나 불확실이면 다시 보내지 말고 캡처부터 확인(중복 게시 방지)"
         done(**res)

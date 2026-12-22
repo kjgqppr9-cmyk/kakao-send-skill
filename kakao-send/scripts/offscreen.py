@@ -262,6 +262,7 @@ class Guard(threading.Thread):
         self.pid, self.move, self.on_park = pid, move, on_park
         self.fg0 = win32gui.GetForegroundWindow()
         self.before = top_windows()
+        self.hold = False                  # 확인 창 버튼을 누르는 동안 True
         self.confirm_owner = None          # 이 방(hwnd) 소유의 새 확인 창을 잡는다
         self.confirms = []                 # [{hwnd, rect0, ms, visible_at_catch}]
         self.catch_rooms = False           # 새로 열리는 방 창을 잡는다
@@ -337,6 +338,11 @@ class Guard(threading.Thread):
         """초점을 시작 때 창으로 되돌린다. 안 되면 지금 맨 앞 스레드에 잠시 붙어서 다시."""
         f = self.fg0
         if not f or not win32gui.IsWindow(f): return False
+        # 12/16 실측: 시작할 때 맨 앞이 카톡이면, 초점을 카톡 방으로 되돌리는 순간 확인 창의 전송 버튼이 안 눌린다 → 확인 창이 떠 있는 동안은 되돌리지 않는다
+        # 버튼을 누르는 동안(hold)은 시작 창이 무엇이든 초점을 건드리지 않는다(누름·뗌 사이에 초점이 바뀌면 누름이 취소될 수 있음 — 12/16 검토)
+        if self.hold or (self.confirm_owner and pid_of(f) == self.pid):
+            if len(self.fg_log) < 30: self.fg_log.append(["give_back", "held"])
+            return False
         if u32.SetForegroundWindow(f) and win32gui.GetForegroundWindow() == f:
             if len(self.fg_log) < 30: self.fg_log.append(["give_back", "direct"])
             return True
