@@ -382,6 +382,12 @@ class Guard(threading.Thread):
             if h1: u32.UnhookWinEvent(h1)
             if h2: u32.UnhookWinEvent(h2)
 
+    def renew(self):
+        """타자를 기다리는 동안 사용자가 다른 창으로 옮겼거나 새 창을 열었을 수 있다 → 돌려줄 창과 '원래 있던 창'을 지금 것으로"""
+        self.before |= top_windows() - self.ours
+        fg = win32gui.GetForegroundWindow()
+        if fg and not self._ours_kakao(fg): self.fg0 = fg; self._since = None
+
     def stop(self):
         self._halt.set(); self.join(2)
         if self._since is not None:

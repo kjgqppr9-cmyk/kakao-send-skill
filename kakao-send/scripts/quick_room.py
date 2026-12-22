@@ -2,7 +2,7 @@
 """(선택 기능) 단톡방(오픈채팅 포함)에 글·파일을 명령 한 번으로 올린다.
 「화면 밖 방식」: 탭·말풍선 아이콘도 신호 클릭(실제 커서 안 씀), 방은 화면 밖에서 열고 보내고, 끝나면 원위치 후 닫는다.
 
-  python quick_room.py "방 제목" --text-file 글.txt [--files a.jpg b.jpg] [--dry] [--keep] [--onscreen]
+  python quick_room.py "방 제목" --text-file 글.txt [--files a.jpg b.jpg] [--dry] [--keep] [--onscreen] [--again]
   (talk.py add 로 방을 먼저 등록해야 한다. 그냥 "단톡방"은 거절 — 어느 방인지 모르므로)
 
 순서: 같은 제목 방 창이 이미 하나 열려 있으면 그대로
@@ -51,10 +51,10 @@ def main():
     if lk is None: done(ok=False, error="다른 카톡 전송이 실행 중입니다")
     try:
         K.stop_if_popups("단톡방 열기")
-        res = B.run_send(title, files, text, offscreen=not onscreen, open_query=r.get("query") or title, tab=r.get("tab") or "chat", keep=keep, dry=dry)
+        res = B.run_send(title, files, text, offscreen=not onscreen, open_query=r.get("query") or title, tab=r.get("tab") or "chat", keep=keep, dry=dry, again="--again" in args)
         if res.get("ok") and not dry: BOOK.record(title)
         res["room"] = title
-        res["note"] = "실패나 불확실이면 다시 보내지 말고 캡처부터 확인(중복 게시 방지)"
+        if not res.get("hint"): res["note"] = "실패나 불확실이면 다시 보내지 말고 캡처부터 확인(중복 게시 방지)"
         done(**res)
     finally:
         O.unlock(lk)

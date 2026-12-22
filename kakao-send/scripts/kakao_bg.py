@@ -6,13 +6,14 @@
   - 새 방을 열면 보이는 순간 화면 밖으로 + 초점을 내가 쓰던 창으로 되돌린다
   - --onscreen : 화면 밖 이동만 끈다(옛 위치 그대로. 끌어다 놓기·신호 클릭은 같음)
 
-  python kakao_bg.py send "방 제목" [파일…] [--text-file 글.txt] [--yes] [--open [검색어]] [--tab chat|open] [--keep] [--onscreen] [--sign]
+  python kakao_bg.py send "방 제목" [파일…] [--text-file 글.txt] [--yes] [--open [검색어]] [--tab chat|open] [--keep] [--onscreen] [--sign] [--again]
   python kakao_bg.py open "검색어" ["기대 방 제목"] [--tab chat|open] [--onscreen]
 """
 import sys, os, time, uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kakao as K
 import offscreen as O
+import guard as G
 import win32gui, win32api, win32con, win32process
 
 EMPTY = ("", "메시지 입력", "메뉴에서 링크 복사 후 대화상대를 초대해 보세요.")   # 입력창이 빈 상태(자리표시 글 포함 — 마지막은 오픈채팅 방장 방, 10/28)
@@ -90,6 +91,21 @@ def back_to_chat_tab(S):
     if v: hover_click(v, *TAB_C["chat"]); time.sleep(0.3); S.report["tab_restored"] = "chat"
 
 
+TYPING = {"ok": False, "typing": True, "error": "타자 중이라 보내지 않았습니다(아무것도 나가지 않음)",
+          "hint": "타자가 끝난 뒤 그대로 다시 실행해도 됩니다"}
+
+
+def typing_gate(S):
+    """초점을 빼앗는 동작 바로 앞에서 부른다. 타자가 멈추면 True, 정해진 시간이 넘으면 False(아직 아무것도 나가지 않은 때에만 부른다)"""
+    g = S.guard; used = S.report.get("waited_typing_ms", 0); catch = g.catch_rooms
+    g.catch_rooms = False; g.hold = True                        # 기다리는 동안 사용자가 직접 연 카톡 방을 붙잡거나 초점을 되돌리지 않게
+    try:
+        ok, ms = G.wait_typing(max(0, G.TYPE_LIMIT - used / 1000))
+        if ms: S.report["waited_typing_ms"] = used + ms; g.renew()
+    finally: g.catch_rooms = catch; g.hold = False
+    return ok
+
+
 def dblclick_row(lst, i):
     lp = ((ROW_Y0 + ROW_H * i) << 16) | 150                     # Enter 신호는 안 먹음(10/1 실측)
     win32api.PostMessage(lst, win32con.WM_LBUTTONDOWN, 1, lp); win32api.PostMessage(lst, win32con.WM_LBUTTONUP, 0, lp)
@@ -108,6 +124,7 @@ def open_exact(S, title, query=None, tab=None, rows=4):
     if S: S.guard.catch_rooms = True
     try:
         for i in range(rows):
+            if S and not typing_gate(S): return dict(TYPING, tried=tried)
             before = {w["hwnd"] for w in K.chat_windows()}
             dblclick_row(lst, i)
             new = K.wait_for(lambda: [w for w in K.chat_windows() if w["hwnd"] not in before], 3 if i == 0 else 1.5, 0.05) or []
@@ -132,6 +149,7 @@ def bg_open(name, pick=1, S=None, tab=None):
     """검색 결과 pick 번째를 신호로 더블클릭해 연다(제목 확인은 부르는 쪽에서)"""
     lst, err = search(S, name, tab)
     if err: return {"ok": False, "error": err}
+    if S and not typing_gate(S): return dict(TYPING)
     before = {w["hwnd"] for w in K.chat_windows()}; new = []
     if S: S.guard.catch_rooms = True
     try:
@@ -144,7 +162,7 @@ def bg_open(name, pick=1, S=None, tab=None):
 
 
 # ── 글·캡처·업로드 확인 ───────────────────────────────
-def bg_text(h, text):
+def bg_text(h, text, led):
     """입력창에 EM_REPLACESEL 로 넣어야 '전송' 버튼이 켜진다(WM_SETTEXT 는 버튼이 꺼진 채). 버튼을 창 메시지로 누른다."""
     e = K.child(h, K.EDIT_CLASS)
     if not e: return {"ok": False, "error": "입력창 없음"}
@@ -167,14 +185,17 @@ def bg_text(h, text):
         # 매번 누르기 전에: 방이 켜져 있고 입력창 글이 보낼 글 그대로일 때만(두 번 나가지 않게)
         if not modal_free(h): err = "전송 버튼을 누르는 중 방 위에 다른 창이 떠서 멈췄습니다"; break
         now = K.edit_text(e)
-        if now in EMPTY: return {"ok": True, "clicks": used}
+        if now in EMPTY: led.attempt("text"); return {"ok": True, "clicks": used}     # 누르지 않았는데 비었어도 나갔을 수 있다
         if norm(now) != norm(text): err = "입력창 글이 보낼 글과 달라져 더 누르지 않고 멈췄습니다"; break
         at = send_button_at(h) if spot is None else (cw - spot[0], ch - spot[1])
         if not at or at in used: continue
         used.append(at)
+        led.attempt("text")                                  # 누르기 직전에 적는다(여기서 죽어도 다음 시도를 막게)
         delivered = send_click(h, *at)
         if K.wait_for(lambda: K.edit_text(e) in EMPTY, 1.5 if delivered else 8, 0.03): return {"ok": True, "clicks": used}
         if not delivered: err = "카톡이 응답하지 않아 더 누르지 않고 멈췄습니다"; break
+    else:                                                    # 누름은 모두 전달됐는데 글이 그대로 남아 있다 = 나가지 않음
+        if used and norm(K.edit_text(e)) == norm(text): led.unsent("text")
     return {"ok": False, "error": err, "clicks": used}
 
 
@@ -331,7 +352,7 @@ def wait_text_done(h, sig0, max_wait=4):
 
 
 # ── 파일: 끌어다 놓기 신호 ────────────────────────────
-def bg_drop(S, h, paths):
+def bg_drop(S, h, paths, led):
     """WM_DROPFILES → 받는 방 소유의 「파일 전송 — N개 전송」 확인 창(훅이 만들어지는 순간 화면 밖으로) → 버튼 신호.
     확인 창이 3초 안에 안 뜨면 다시 보내지 않고 멈춘다. '열기' 창 방식으로 넘어가지 않는다(중복 전송 위험)."""
     if not O.accepts_files(h):
@@ -339,7 +360,9 @@ def bg_drop(S, h, paths):
     g = S.guard; n0 = len(g.confirms)
     g.confirm_owner = h
     try:
+        led.attempt("file")                                  # 떨어뜨리기 직전에 적는다. 이 뒤의 실패는 모두 '확인 못 함'으로 남긴다
         if not O.drop_files(h, paths):
+            led.unsent("file")
             return {"ok": False, "error": "끌어다 놓기 신호를 보내지 못했습니다 — 보내지 않았음"}
         # 11/19 검수 버그: 드롭 뒤 방 소유의 '보이지 않는' 카톡 창이 먼저 생길 때가 있다. 그걸 확인 창으로 알고 눌렀더니
         # '안 보임 = 닫힘'으로 보여 성공 처리 → 진짜 확인 창은 남고 글만 나갔다. 그래서 확인 창은
@@ -397,7 +420,7 @@ def bg_drop(S, h, paths):
         g.confirm_owner = None
 
 
-def send_core(S, h, title, paths, text):
+def send_core(S, h, title, paths, text, led):
     """열려 있는 방 h 에 파일(끌어다 놓기) → 업로드 끝 확인 → 글. 실패하면 다시 보내지 않고 dict 로 돌려준다."""
     pid = win32process.GetWindowThreadProcessId(h)[1]; t0 = time.time(); tm = {}
 
@@ -409,6 +432,10 @@ def send_core(S, h, title, paths, text):
         kw["ok"] = False; kw["seconds"] = tm; kw.setdefault("screenshot", safe_shot(h, "bg_fail") if win32gui.IsWindow(h) else None)
         return kw
 
+    # 카톡이 맨 앞이면 '파일 전송' 확인 창이 초점을 가져간다(다른 프로그램이 맨 앞이면 안 가져감) → 그때만 기다린다
+    if paths and O.pid_of(win32gui.GetForegroundWindow()) == S.pid:
+        if not typing_gate(S): return fail(step="파일", **{k: v for k, v in TYPING.items() if k != "ok"}, screenshot=None)
+        if not still_room(): return fail(error="받는 방 창이 바뀌어 아무것도 보내지 않았습니다")
     if K.edit_text(K.child(h, K.EDIT_CLASS)) not in EMPTY:
         return fail(error="입력창에 쓰던 글(초안)이 있어 아무것도 보내지 않았습니다", screenshot=None)
     if win32gui.IsIconic(h):
@@ -421,7 +448,7 @@ def send_core(S, h, title, paths, text):
         if not still_room(): return fail(error="받는 방 창이 바뀌어 아무것도 보내지 않았습니다")
         if h in S.new: settle(h, 0.3, 2.0)                    # 막 연 방은 대화가 다 그려진 뒤의 모양을 기준으로
         sig0 = list_sig(h)
-        res = bg_drop(S, h, paths); tm["파일"] = round(time.time() - t0, 1)
+        res = bg_drop(S, h, paths, led); tm["파일"] = round(time.time() - t0, 1)
         if not res.get("ok"): return fail(step="파일", **{k: v for k, v in res.items() if k != "ok"})
         img = [os.path.splitext(p)[1].lower() in (".jpg", ".jpeg", ".png") for p in paths]    # 사진 묶음은 말풍선 하나(12/22 실측)
         landed = wait_landed(h, sig0, one_bubble=len(paths) == 1 or (len(paths) <= 10 and all(img))); tm["업로드"] = round(time.time() - t0, 1)
@@ -429,6 +456,7 @@ def send_core(S, h, title, paths, text):
         if not landed:
             return fail(step="업로드", error="파일 업로드가 끝난 것을 확인하지 못해 글은 보내지 않았습니다", files=res.get("files"),
                         note="캡처로 파일이 올라갔는지 확인한 뒤, 글만 따로 보낼 것(파일은 다시 보내지 말 것)")
+        led.sent("file")
     if text.strip():
         if not still_room(): return fail(error="받는 방 창이 바뀌어 글은 보내지 않았습니다", files=res.get("files"))
         if not modal_free(h):                                # 확인 창 등 모달이 남아 있으면 글을 보내지 않는다
@@ -436,8 +464,9 @@ def send_core(S, h, title, paths, text):
                         owned_visible=len(owned_dialogs(h)))
         if h in S.new and not paths: settle(h, 0.3, 2.0)
         sig1 = list_sig(h)
-        tr = bg_text(h, text)
+        tr = bg_text(h, text, led)
         if tr.get("ok"): tr["confirmed"] = wait_text_done(h, sig1)
+        if tr.get("confirmed"): led.sent("text")
     else:
         tr = {"ok": True, "skipped": "보낼 글 없음(파일만)"}
     tm["글"] = round(time.time() - t0, 1)
@@ -450,9 +479,22 @@ def send_core(S, h, title, paths, text):
             "note": "ok 는 '조작이 끝났다'는 뜻 — 파일 개수·순서는 screenshot 을 Read 로 열어 눈으로 확인해야 확정"}
 
 
-def run_send(title, paths=(), text="", offscreen=True, open_query=None, tab=None, keep=False, dry=False, must_be_open=False):
+def dup_stop(dup):
+    return {"ok": False, "step": "중복 확인", "error": "10분 안에 같은 방에 보낸 것과 같은 내용이 있어 아무것도 보내지 않았습니다", "duplicate": dup,
+            "hint": ("앞의 것이 '확인 못 함'입니다 — 앞 전송의 캡처나 카톡 방에서 올라갔는지 먼저 확인하세요. " if any(d["state"] != "보냄" for d in dup) else "이미 보냈습니다. ")
+                    + "사용자가 다시 보내라고 하면 같은 명령에 --again 을 붙입니다"}
+
+
+def dup_warn(dup):
+    return "10분 안에 보낸 것과 겹칩니다(실제로 보내려면 --again 필요): " + ", ".join(f"{d['what']} {d['ago']} {d['state']}" for d in dup)
+
+
+def run_send(title, paths=(), text="", offscreen=True, open_query=None, tab=None, keep=False, dry=False, must_be_open=False, again=False):
     """방 열기(필요하면) → 보내기(또는 dry 면 캡처만) → 원위치·닫기까지 한 번에. 결과 dict(offscreen·focus_stolen_ms·restored 포함)."""
     t0 = time.time(); r = {}; S = None
+    led = G.Ledger(title, paths, text, readonly=dry); dup = [] if again else led.duplicates()     # 카톡을 건드리기 전에
+    if dup and not dry: return dict(dup_stop(dup), sec_total=round(time.time() - t0, 1), warn=" · ".join(led.warns) or None)
+    if dup: led.warns.append(dup_warn(dup))
     cur0 = win32gui.GetCursorPos()
     try:
         with O.Session(offscreen=offscreen, close_new=not keep) as S:
@@ -474,7 +516,7 @@ def run_send(title, paths=(), text="", offscreen=True, open_query=None, tab=None
                         r.update(ok=True, dry_run=True, room=title, files=list(paths), text=text,
                                  draft_empty=bool(e) and K.edit_text(e) in EMPTY, screenshot=safe_shot(h, "bg_dry"))
                     else:
-                        r.update(send_core(S, h, title, list(paths), text))
+                        r.update(send_core(S, h, title, list(paths), text, led))
                         if not r.get("ok") and h in S.new and win32gui.IsWindow(h):
                             e = K.child(h, K.EDIT_CLASS)
                             if r.get("step") == "업로드" or (e and K.edit_text(e) not in EMPTY):
@@ -483,6 +525,7 @@ def run_send(title, paths=(), text="", offscreen=True, open_query=None, tab=None
     except RuntimeError as e:
         r = {"ok": False, "error": str(e)}
     if S: r.update(S.report)
+    if led.warns: r["warn"] = " · ".join(led.warns)
     r["sec_total"] = round(time.time() - t0, 1)
     r["cursor_moved"] = win32gui.GetCursorPos() != cur0
     return r
@@ -499,6 +542,7 @@ def cmd_bgsend(argv):
     ap.add_argument("--keep", action="store_true", help="이번에 연 방을 닫지 않고 원래 자리에 남긴다")
     ap.add_argument("--onscreen", action="store_true", help="화면 밖 이동을 끈다(창이 원래 자리에서 일함)")
     ap.add_argument("--sign", action="store_true", help="AI 비서 안내 문구를 붙인다(기본은 안 붙임)")
+    ap.add_argument("--again", action="store_true", help="10분 안에 보낸 것과 같은 내용이어도 이번 한 번은 보낸다")
     ap.add_argument("--no-sign", action="store_true", help="(옛 옵션 — 이제 기본이 안 붙임)")
     a = ap.parse_args(argv)
     paths = [os.path.abspath(p) for p in a.paths]
@@ -519,10 +563,11 @@ def cmd_bgsend(argv):
             K.out(ok=False, error=f"'{a.title}' 제목의 대화방 창이 {len(same)}개 — 정확히 하나일 때만 보냅니다(같은 제목 방은 닫기)",
                   open_rooms=[w["title"] for w in K.chat_windows()])
         if not a.yes:
-            K.out(ok=True, dry_run=True, room=a.title, room_open=bool(same), files=paths, text=text, offscreen=not a.onscreen,
+            dup = [] if a.again else G.Ledger(a.title, paths, text, readonly=True).duplicates()
+            K.out(warn=dup_warn(dup) if dup else None, ok=True, dry_run=True, room=a.title, room_open=bool(same), files=paths, text=text, offscreen=not a.onscreen,
                   note="--yes 를 붙여야 보냅니다(파일 끌어다 놓기 → 업로드 끝 확인 → 글)" + ("" if same or a.open is not None else " · 방이 안 열려 있음 — --open 을 주면 찾아 엽니다"))
         r = run_send(a.title, paths, text, offscreen=not a.onscreen, open_query=(a.open or None), tab=a.tab,
-                     keep=a.keep, must_be_open=(a.open is None))
+                     keep=a.keep, must_be_open=(a.open is None), again=a.again)
         if r.get("ok"):
             import kakao_book
             kakao_book.record(a.title, tab=a.tab if a.open is not None else None, query=(a.open or None))

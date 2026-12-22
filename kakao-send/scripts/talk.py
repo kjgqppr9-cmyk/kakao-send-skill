@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """카톡 보내기 단일 입구 — 이름만 주면 방을 찾아 열고, 보내고, 확인하고, 닫는다
 
-  python -X utf8 talk.py send "부르는 이름" [--text "…" | --text-file 글.txt] [--doc "자기소개서" "견적서:거래처" …] [--files 파일 …] [--dry]
+  python -X utf8 talk.py send "부르는 이름" [--text "…" | --text-file 글.txt] [--doc "자기소개서" "견적서:거래처" …] [--files 파일 …] [--dry] [--again]
   python -X utf8 talk.py who "이름"      # 어느 방인지만(카톡은 건드리지 않음)
   python -X utf8 talk.py list            # 등록된 방, 자주 쓰는 순
   python -X utf8 talk.py add "부르는 이름" "방 제목" [--tab open] [--query 검색어]
@@ -94,21 +94,22 @@ def cmd_send(a):
             c = w["contact"]
             if w["book"] == "bak": warn = "연락처.json 이 깨져 직전 판(.bak)을 썼습니다"
         title = c["title"]
-        r = B.run_send(title, paths, text, open_query=c.get("query") or None, tab=c.get("tab") or "chat", dry=a.dry)
+        r = B.run_send(title, paths, text, open_query=c.get("query") or None, tab=c.get("tab") or "chat", dry=a.dry, again=a.again)
     finally:
         O.unlock(lk)
     ok = bool(r.get("ok")); shot = r.get("screenshot")
+    if r.get("warn"): warn = " · ".join(filter(None, (warn, r["warn"])))
     if ok and not a.dry and w["status"] == "found" and not BOOK.record(title, sorted(set(keys))): warn = (warn or "") + " 보낸 횟수를 적지 못했습니다(전송은 됨)"
     sent = {} if a.dry else {"files": r.get("files"), "text": bool(text.strip()) and bool(r.get("text_sent"))}
     note = None if ok else r.get("note")
     if ok and not a.dry and text.strip() and not r.get("text_confirmed"):
         note = "입력창은 비었지만 말풍선의 시각을 확인하지 못했습니다 — 캡처를 보고 확정(다시 보내지 말 것)"
-    extra = {} if ok else {k: r.get(k) for k in ("step", "tried", "draft", "confirm_shot", "click_delivered", "clicks", "upload_landed")}
+    extra = {} if ok else {k: r.get(k) for k in ("step", "tried", "draft", "confirm_shot", "click_delivered", "clicks", "upload_landed", "duplicate")}
     done(ok=ok, dry=a.dry or None, room=title, matched=w.get("how"), sent=sent, would_send=({"files": names, "text": bool(text.strip())} if a.dry else None),
          confirmed=(r.get("text_confirmed") if text.strip() else r.get("upload_landed")) if ok and not a.dry else None,
          draft_empty=r.get("draft_empty"), opened_now=r.get("newly_opened"), restored=r.get("restored"), focus_ms=r.get("focus_stolen_ms") or None,
          error=r.get("error") or r.get("text_error"), shot=(crop_bottom(shot) if shot and os.path.isfile(shot) else None), shot_full=shot, warn=warn,
-         note=note, hint=None if ok else "다시 보내지 말고 캡처부터 확인", **extra)
+         note=note, hint=None if ok else r.get("hint") or "다시 보내지 말고 캡처부터 확인", waited_typing_ms=r.get("waited_typing_ms"), **extra)
 
 
 def cmd_who(a):
@@ -148,6 +149,7 @@ def main():
     ap = argparse.ArgumentParser(prog="talk.py"); sp = ap.add_subparsers(dest="cmd", required=True)
     s = sp.add_parser("send"); s.add_argument("name"); g = s.add_mutually_exclusive_group(); g.add_argument("--text"); g.add_argument("--text-file")
     s.add_argument("--doc", nargs="+", action="extend"); s.add_argument("--files", nargs="+", action="extend"); s.add_argument("--dry", action="store_true")
+    s.add_argument("--again", action="store_true")      # 10분 안에 보낸 것과 같은 내용이어도 이번 한 번은 보낸다
     s = sp.add_parser("who"); s.add_argument("name")
     sp.add_parser("list"); sp.add_parser("docs")
     s = sp.add_parser("add"); s.add_argument("name"); s.add_argument("title"); s.add_argument("--tab", choices=["chat", "open"]); s.add_argument("--query")

@@ -10,8 +10,8 @@
   python kakao.py search "이름"                  # 검색 결과 화면 캡처 → 후보 확인용
   python kakao.py open "이름" [--pick N]         # N번째 검색 결과 열기 (기본 1)
   python kakao.py peek "방 제목" [--lines 40]     # 최근 대화 글 + 방 화면 캡처
-  python kakao.py send-text "방 제목" --text-file 글.txt [--yes]
-  python kakao.py send-file "방 제목" "C:\\경로\\파일.pdf" [--yes]
+  python kakao.py send-text "방 제목" --text-file 글.txt [--yes] [--again]
+  python kakao.py send-file "방 제목" "C:\\경로\\파일.pdf" [--yes] [--again]
 출력은 모두 JSON 한 줄(UTF-8).
 """
 import argparse, ctypes, io, json, os, struct, sys, time
@@ -349,7 +349,7 @@ def wait_for(pred, timeout, step=0.05):
     return None
 
 
-def attach_one(h, title, p, pid):
+def attach_one(h, title, p, pid, led):
     """파일 1개: 파일 아이콘 → '열기' 창에 경로 → 열기 → '파일 전송' 확인 창의 전송 버튼. 기록 확인은 하지 않는다(마지막에 한 번)."""
     ensure_front(h)
     if win32gui.GetWindowText(U.GetForegroundWindow()) != title:
@@ -381,6 +381,7 @@ def attach_one(h, title, p, pid):
     if not fe:
         win32api.PostMessage(win32gui.GetDlgItem(dlg, 2), win32con.BM_CLICK, 0, 0)  # 취소
         out(ok=False, error="파일 선택 창에 경로를 넣지 못해 취소했습니다")
+    led.attempt("file", p)          # 여기부터의 실패는 '확인 못 함'으로 남긴다(이 앞은 확실히 안 나감 → 적지 않음)
     win32api.PostMessage(win32gui.GetDlgItem(dlg, 1), win32con.BM_CLICK, 0, 0)  # '열기'
 
     # '파일 전송 — N개 전송' 확인 창(제목 없는 EVA_Window_Dblclk). Enter 는 안 먹음 → 아래쪽 가운데 전송 버튼 클릭
@@ -399,6 +400,15 @@ def attach_one(h, title, p, pid):
 
 
 def cmd_send(a):
+    """다른 카톡 전송과 겹치지 않게 잠그고 보낸다. out() 은 SystemExit 이라 어느 길로 끝나도 finally 에서 풀린다"""
+    import offscreen as O                                        # offscreen·kakao_bg 가 이 파일을 불러오므로 함수 안에서
+    lk = O.lock()
+    if lk is None: out(ok=False, error="다른 카톡 전송이 실행 중입니다(잠금) — 끝난 뒤 다시")
+    try: _send(a)
+    finally: O.unlock(lk)
+
+
+def _send(a):
     """파일(여러 개 가능) → 글(끝에 안내 문구) 을 한 번에 보내고, 마지막에 기록을 한 번 읽어 모두 확인한다.
     사진은 1:1 방에서 '다음 글을 보낸 뒤에야' 기록에 잡히므로(9/30 실측), 글까지 보낸 뒤 확인하면 기다림이 거의 없다.
     글이 없으면 안내 문구만 글로 보낸다(안내 문구는 항상)."""
@@ -411,17 +421,23 @@ def cmd_send(a):
     elif getattr(a, "text", None): body = a.text
     text = with_sign(body, a.title) if body.strip() else sign_for(a.title)
     if not paths and not body.strip(): out(ok=False, error="보낼 글도 파일도 없습니다")
+    import guard as G, kakao_bg as B
+    led = G.Ledger(a.title, paths, text, readonly=not a.yes); dup = [] if a.again else led.duplicates(); ms = 0
+    if a.yes:
+        if dup: out(**B.dup_stop(dup))
+        ok, ms = G.wait_typing()                                 # 이 길은 키보드·마우스를 실제로 쓴다
+        if not ok: out(**B.TYPING, waited_typing_ms=ms)
     h = _check_room(a.title)
     if not a.yes:
-        out(ok=True, dry_run=True, room=a.title, files=paths, text=text, note="--yes 를 붙여야 실제로 보냅니다(파일 먼저, 이어서 글)")
+        out(ok=True, dry_run=True, room=a.title, files=paths, text=text, warn=B.dup_warn(dup) if dup else None, note="--yes 를 붙여야 실제로 보냅니다(파일 먼저, 이어서 글)")
     pid = win32process.GetWindowThreadProcessId(h)[1]
     ensure_front(h)
     before = len(log_lines(h)); tm["준비"] = round(time.time() - t0, 1)
-    steps = [attach_one(h, a.title, p, pid) for p in paths]; tm["파일"] = round(time.time() - t0, 1)
+    steps = [attach_one(h, a.title, p, pid, led) for p in paths]; tm["파일"] = round(time.time() - t0, 1)
     _focus_edit(h)
     if win32gui.GetWindowText(U.GetForegroundWindow()) != a.title:
         out(ok=False, error="앞에 있는 창이 받는 방이 아니라서 멈췄습니다(파일은 보냈을 수 있음)", steps=steps)
-    clip_text(text); time.sleep(0.05); ctrl(0x56); time.sleep(0.1); key(VK_RETURN); tm["글"] = round(time.time() - t0, 1)
+    clip_text(text); time.sleep(0.05); ctrl(0x56); time.sleep(0.1); led.attempt("text"); key(VK_RETURN); tm["글"] = round(time.time() - t0, 1)
 
     first = text.strip().split("\n")[0].strip()[:30]
     def check():
@@ -442,8 +458,11 @@ def cmd_send(a):
         ok = False
     else:
         ok = True
+    for p in paths:
+        if os.path.basename(p) in res[0]: led.sent("file", p)
+    if res[1]: led.sent("text")
     tm["확인"] = round(time.time() - t0, 1)
-    out(ok=ok, sent=ok, room=a.title, verified_files=res[0], text_sent=res[1], steps=steps, seconds=tm,
+    out(ok=ok, sent=ok, room=a.title, verified_files=res[0], text_sent=res[1], steps=steps, seconds=tm, waited_typing_ms=ms or None, warn=" · ".join(led.warns) or None,
         screenshot=None if ok else shot(h, "send_check"),
         note=None if ok else "기록에서 일부를 확인 못 함 — screenshot 을 Read 로 보고 말풍선이 있으면 전송된 것. 없으면 사용자에게 알린다")
 
@@ -471,10 +490,12 @@ def main():
     s = sp.add_parser("send", help="파일(선택) + 글(선택)을 한 번에 — 권장")
     s.add_argument("title"); s.add_argument("paths", nargs="*"); s.add_argument("--text"); s.add_argument("--text-file")
     s.add_argument("--yes", action="store_true")
+    for x in ("send-text", "send-file", "send"): sp.choices[x].add_argument("--again", action="store_true")     # 10분 안에 보낸 것과 같아도 이번 한 번은 보낸다
     a = ap.parse_args()
     {"status": cmd_status, "search": cmd_search, "open": cmd_open, "peek": cmd_peek,
      "send-text": cmd_send_text_fast, "send-file": cmd_send_file, "send": cmd_send}[a.cmd](a)
 
 
 if __name__ == "__main__":
+    sys.modules["kakao"] = sys.modules["__main__"]               # 다른 모듈의 import kakao 가 이 파일을 두 번 실행하지 않게(출력이 닫힘)
     main()

@@ -2,7 +2,7 @@
 """(선택 기능) 자주 보내는 서류를 명령 한 번으로 카톡 방에 보낸다.
 「화면 밖 방식」: 방 찾기·열기도 창 신호로(키보드·실제 클릭 없음), 화면 밖에서 보내고, 이번에 연 방은 원위치 후 닫는다.
 
-  python quick_doc.py "받는 사람(방 제목)" 서류키 [--dry] [--keep] [--onscreen]
+  python quick_doc.py "받는 사람(방 제목)" 서류키 [--dry] [--keep] [--onscreen] [--again]
 
 받는 사람·서류는 기억 목록(%USERPROFILE%\\.claude\\kakao-data)에서 읽는다. 새로 쓸 때는 talk.py send … --doc 을 쓴다.
 
@@ -42,13 +42,13 @@ def main():
     if lk is None: say(ok=False, error="다른 카톡 전송이 실행 중입니다"); return
     try:
         K.stop_if_popups("서류 보내기")
-        r = B.run_send(name, files, "", offscreen=not onscreen, open_query=c.get("query") or name, tab=c.get("tab") or "chat", keep=keep, dry=dry)
+        r = B.run_send(name, files, "", offscreen=not onscreen, open_query=c.get("query") or name, tab=c.get("tab") or "chat", keep=keep, dry=dry, again="--again" in sys.argv)
         if r.get("ok") and not dry: BOOK.record(name, [key])
         say(ok=bool(r.get("ok")), dry=dry, room=name, file=", ".join(map(os.path.basename, files)),
             opened_now=r.get("newly_opened"), sec_open=r.get("sec_open"), sec_total=r.get("sec_total"),
             screenshot=r.get("screenshot"), offscreen=r.get("offscreen"), focus_stolen_ms=r.get("focus_stolen_ms"),
-            restored=r.get("restored"), detail=r,
-            hint=None if r.get("ok") else "실패면 다시 보내지 말고 캡처부터 확인. 방을 못 찾았으면 카톡 방 제목 그대로 다시 알려 주세요")
+            restored=r.get("restored"), error=r.get("error"), duplicate=r.get("duplicate"), warn=r.get("warn"), waited_typing_ms=r.get("waited_typing_ms"), detail=r,
+            hint=None if r.get("ok") else r.get("hint") or "실패면 다시 보내지 말고 캡처부터 확인. 방을 못 찾았으면 카톡 방 제목 그대로 다시 알려 주세요")
     finally:
         O.unlock(lk)
 
